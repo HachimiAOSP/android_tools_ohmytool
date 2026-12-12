@@ -17,6 +17,7 @@ from ohmytool.converter import (
     inspect_device_tree,
     plan_lineage_to_hachimi,
     plan_to_lineage,
+    validate_plan,
 )
 from ohmytool.i18n import Lang, Translator, detect_lang
 from ohmytool.models import (
@@ -238,6 +239,7 @@ def _review_and_apply(
     input_fn: Callable[[str], str] = input,
 ) -> bool:
     print()
+    validate_plan(plan)
     print(style.bold(tr.t("plan_header", stage=plan.stage)))
     print_patch_summary(plan, style, tr)
     diff_text = format_plan_diff(plan)
@@ -317,10 +319,7 @@ def run_interactive_migration(
 
     carried_maintainer = profile.maintainer
     carried_profile = profile.common_config
-    had_stage1 = False
-
-    if profile.flavor != "lineage":
-        had_stage1 = True
+    if stage_only == "to-los" and profile.flavor != "lineage":
         print()
         print(
             style.accent(
@@ -335,25 +334,17 @@ def run_interactive_migration(
             carried_profile, style, tr, input_fn=input_fn
         )
         los_plan = plan_to_lineage(profile, common_config=los_profile)
-        applied = _review_and_apply(
+        _review_and_apply(
             los_plan, dry_run=dry_run, style=style, tr=tr, input_fn=input_fn
         )
-        if stage_only == "to-los":
-            return 0
-        if not applied:
-            if dry_run:
-                print(style.dim(tr.t("dry_run_stop_stage1")))
-            return 0
-        carried_profile = los_plan.resolved_common_config
-        profile = inspect_device_tree(profile.device_dir)
+        return 0
 
     if stage_only == "to-los":
         print(style.green(tr.t("already_lineage")))
         return 0
 
     print()
-    step_key = "step_los_to_hachimi_2" if had_stage1 else "step_los_to_hachimi"
-    print(style.accent(tr.t(step_key)))
+    print(style.accent(tr.t("step_los_to_hachimi")))
 
     target_profile = _select_common_profile(
         carried_profile, style, tr, input_fn=input_fn
@@ -364,7 +355,7 @@ def run_interactive_migration(
         input_fn=input_fn,
     )
     with_gms = _prompt_tri_bool("WITH_GMS", "true", tr, input_fn=input_fn)
-    with_pixel_ui = _prompt_tri_bool("WITH_PIXEL_UI", "false", tr, input_fn=input_fn)
+    with_pixel_ui = _prompt_tri_bool("WITH_PIXEL_UI", "true", tr, input_fn=input_fn)
     remove_deps = False
     if profile.has_lineage_deps:
         remove_deps = _confirm(

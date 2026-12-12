@@ -110,20 +110,12 @@ MESSAGES: dict[str, dict[Lang, str]] = {
         "en": "Device tree is already in standard LineageOS format.",
     },
     "step_to_los": {
-        "zh": "步骤 1/2：先将 {old_entry} 规整为标准 LineageOS 格式 ({new_entry})",
-        "en": "Step 1/2: Normalize {old_entry} -> {new_entry} (LineageOS)",
-    },
-    "dry_run_stop_stage1": {
-        "zh": "预览模式下在阶段 1 后停止（去掉 --dry-run 可连续执行阶段 1 -> 阶段 2）。",
-        "en": "Stop after Stage 1 preview in dry-run mode (re-run without --dry-run to execute Stage 1 -> Stage 2).",
-    },
-    "step_los_to_hachimi_2": {
-        "zh": "步骤 2/2：从 LineageOS 迁移至 HachimiAOSP",
-        "en": "Step 2/2: Migrate LineageOS -> HachimiAOSP",
+        "zh": "将 {old_entry} 规整为标准 LineageOS 格式 ({new_entry})",
+        "en": "Normalize {old_entry} -> {new_entry} (LineageOS)",
     },
     "step_los_to_hachimi": {
-        "zh": "从 LineageOS 迁移至 HachimiAOSP",
-        "en": "Migrate LineageOS -> HachimiAOSP",
+        "zh": "迁移至 HachimiAOSP",
+        "en": "Migrate to HachimiAOSP",
     },
     "remove_lineage_deps": {
         "zh": "是否移除 lineage.dependencies？",
@@ -152,14 +144,6 @@ MESSAGES: dict[str, dict[Lang, str]] = {
     "migrated_hachimi": {
         "zh": "已将 {target} 迁移至 {entry}。",
         "en": "Migrated {target} -> {entry}",
-    },
-    "stage1_header": {
-        "zh": "=== 阶段 1：规整为 LineageOS ===",
-        "en": "=== Stage 1: Normalize -> LineageOS ===",
-    },
-    "stage2_header": {
-        "zh": "=== 阶段 2：LineageOS -> HachimiAOSP ===",
-        "en": "=== Stage 2: LineageOS -> HachimiAOSP ===",
     },
     "unset": {
         "zh": "(未设置)",

@@ -4,7 +4,10 @@
 from __future__ import annotations
 
 import difflib
+import os
 import re
+import shutil
+import tempfile
 from pathlib import Path
 
 from ohmytool.models import (
@@ -75,7 +78,10 @@ def inspect_device_tree(device_dir: Path) -> DeviceProfile:
         raise ValueError(f"AndroidProducts.mk not found in {device_dir}")
 
     ap_text = ap.read_text(encoding="utf-8")
-    mk_matches = PRODUCT_MK_RE.findall(ap_text)
+    active_lines = "\n".join(line.partition("#")[0] for line in ap_text.splitlines())
+    mk_matches = PRODUCT_MK_RE.findall(active_lines)
+    if len(mk_matches) > 1:
+        raise ValueError(f"Multiple products in {ap}; select a single product before migration")
     if not mk_matches:
         raise ValueError(f"No product makefile referenced in {ap}")
 
@@ -92,6 +98,9 @@ def inspect_device_tree(device_dir: Path) -> DeviceProfile:
         if m:
             codename = m.group(1)
             break
+
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", codename):
+        raise ValueError(f"Invalid PRODUCT_DEVICE in {product_mk}")
 
     stem = product_mk.stem
     if "_" in stem:
@@ -300,11 +309,8 @@ def plan_to_lineage(
 def plan_lineage_to_hachimi(
     profile: DeviceProfile, options: MigrationOptions, aosp_root: Path | None = None
 ) -> MigrationPlan:
-    if profile.flavor != "lineage":
-        raise ValueError(
-            f"Expected a LineageOS device tree (lineage_*.mk), found {profile.product_makefile.name}. "
-            "Run to-los first."
-        )
+    if profile.flavor == "hachimi":
+        raise ValueError("Already a Hachimi product")
 
     target_profile = options.common_config
     if target_profile not in HACHIMI_COMMON_PROFILES:
@@ -315,15 +321,26 @@ def plan_lineage_to_hachimi(
 
     old_mk = profile.product_makefile
     new_mk = profile.device_dir / f"hachimi_{profile.codename}.mk"
-    old_text = old_mk.read_text(encoding="utf-8")
+    # Normalize custom trees in memory. Only the final reviewed diff may touch disk.
+    if profile.flavor == "lineage":
+        old_text = old_mk.read_text(encoding="utf-8")
+        input_text = old_text
+    else:
+        normalized = plan_to_lineage(profile, common_config=target_profile)
+        old_text = normalized.actions[0].old_content
+        input_text = normalized.actions[0].new_content
 
     new_lines: list[str] = []
     inherited_hachimi = False
-    has_maintainer = False
-    has_with_gms = False
-    has_with_pixel_ui = False
+    overrides = {}
+    if options.maintainer:
+        overrides["HACHIMI_MAINTAINER"] = options.maintainer
+    if options.with_gms is not None:
+        overrides["WITH_GMS"] = str(options.with_gms).lower()
+    if options.with_pixel_ui is not None:
+        overrides["WITH_PIXEL_UI"] = str(options.with_pixel_ui).lower()
 
-    for line in old_text.splitlines():
+    for line in input_text.splitlines():
         stripped = line.strip()
 
         if stripped.startswith("#") and re.search(
@@ -338,19 +355,6 @@ def plan_lineage_to_hachimi(
                 f"{im.group(1)}vendor/hachimi/config/{target_profile}{im.group(3)}"
             )
             inherited_hachimi = True
-            if options.maintainer:
-                new_lines.append(f"HACHIMI_MAINTAINER := {options.maintainer}")
-                has_maintainer = True
-            if options.with_gms is not None:
-                new_lines.append(
-                    f"WITH_GMS := {'true' if options.with_gms else 'false'}"
-                )
-                has_with_gms = True
-            if options.with_pixel_ui is not None:
-                new_lines.append(
-                    f"WITH_PIXEL_UI := {'true' if options.with_pixel_ui else 'false'}"
-                )
-                has_with_pixel_ui = True
             continue
 
         pm = PRODUCT_NAME_RE.match(line)
@@ -359,25 +363,8 @@ def plan_lineage_to_hachimi(
             continue
 
         am = ASSIGN_RE.match(stripped)
-        if am:
-            var = am.group(1)
-            if var == "HACHIMI_MAINTAINER":
-                if options.maintainer:
-                    new_lines.append(f"HACHIMI_MAINTAINER := {options.maintainer}")
-                    has_maintainer = True
-                continue
-            if var == "WITH_GMS" and options.with_gms is not None:
-                new_lines.append(
-                    f"WITH_GMS := {'true' if options.with_gms else 'false'}"
-                )
-                has_with_gms = True
-                continue
-            if var == "WITH_PIXEL_UI" and options.with_pixel_ui is not None:
-                new_lines.append(
-                    f"WITH_PIXEL_UI := {'true' if options.with_pixel_ui else 'false'}"
-                )
-                has_with_pixel_ui = True
-                continue
+        if am and am.group(1) in overrides:
+            continue
 
         new_lines.append(line)
 
@@ -387,19 +374,12 @@ def plan_lineage_to_hachimi(
         new_lines.append(
             f"$(call inherit-product, vendor/hachimi/config/{target_profile})"
         )
-    if options.maintainer and not has_maintainer:
-        new_lines.append(f"HACHIMI_MAINTAINER := {options.maintainer}")
-    if options.with_gms is not None and not has_with_gms:
-        new_lines.append(f"WITH_GMS := {'true' if options.with_gms else 'false'}")
-    if options.with_pixel_ui is not None and not has_with_pixel_ui:
-        new_lines.append(
-            f"WITH_PIXEL_UI := {'true' if options.with_pixel_ui else 'false'}"
-        )
+    new_lines.extend(f"{key} := {value}" for key, value in overrides.items())
 
     new_mk_text = "\n".join(new_lines) + "\n"
     ap_old = profile.android_products_mk.read_text(encoding="utf-8")
     ap_new = _rewrite_android_products(
-        ap_old, old_mk.name, new_mk.name, "lineage", "hachimi"
+        ap_old, old_mk.name, new_mk.name, profile.prefix, "hachimi"
     )
 
     actions: list[FileAction] = [
@@ -444,17 +424,66 @@ def plan_lineage_to_hachimi(
     )
 
 
-def apply_plan(plan: MigrationPlan) -> None:
+def validate_plan(plan: MigrationPlan) -> None:
+    seen: set[Path] = set()
     for action in plan.actions:
-        if action.kind == "write":
-            action.dst.write_text(action.new_content, encoding="utf-8")
-        elif action.kind == "rename_write":
-            action.dst.write_text(action.new_content, encoding="utf-8")
-            if action.src != action.dst and action.src.exists():
+        for path in {action.src, action.dst}:
+            if path.parent != plan.device_dir or path.is_symlink() or path in seen:
+                raise ValueError(f"Unsafe or duplicate migration path: {path}")
+            seen.add(path)
+        if action.src != action.dst and action.dst.exists():
+            raise FileExistsError(f"Refusing to overwrite {action.dst}")
+        if action.src.read_text(encoding="utf-8") != action.old_content:
+            raise ValueError(f"File changed since preview: {action.src}")
+
+
+def apply_plan(plan: MigrationPlan) -> None:
+    validate_plan(plan)
+    if not plan.actions:
+        return
+
+    # Stage on the same filesystem so each install and rollback is atomic.
+    staging = Path(tempfile.mkdtemp(prefix=".omt-", dir=plan.device_dir))
+    backups: dict[Path, Path] = {}
+    installed: list[Path] = []
+    changed: list[Path] = []
+    keep_backup = False
+    try:
+        for i, action in enumerate(plan.actions):
+            backup = staging / f"{i}.original"
+            shutil.copy2(action.src, backup)
+            backups[action.src] = backup
+            if action.kind != "delete":
+                staged = staging / str(i)
+                staged.write_text(action.new_content, encoding="utf-8")
+                shutil.copymode(action.src, staged)
+        validate_plan(plan)
+        for i, action in enumerate(plan.actions):
+            if action.kind == "rename_write":
+                # A link never replaces a destination created after validation.
+                os.link(staging / str(i), action.dst)
+                installed.append(action.dst)
+        for i, action in enumerate(plan.actions):
+            if action.kind == "write":
+                os.replace(staging / str(i), action.src)
+                changed.append(action.src)
+        for action in plan.actions:
+            if action.kind in ("delete", "rename_write"):
                 action.src.unlink()
-        elif action.kind == "delete":
-            if action.src.exists():
-                action.src.unlink()
+                changed.append(action.src)
+    except BaseException:
+        try:
+            for src in reversed(changed):
+                os.replace(backups[src], src)
+            for dst in installed:
+                dst.unlink()
+        except OSError as error:
+            keep_backup = True
+            raise OSError(f"Rollback incomplete. Recovery files: {staging}") from error
+        raise
+    finally:
+        if not keep_backup:
+            shutil.rmtree(staging)
 
 
 def extract_patch_items(action: FileAction) -> list[tuple[str, str]]:

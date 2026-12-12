@@ -17,6 +17,7 @@ from ohmytool.converter import (
     inspect_device_tree,
     plan_lineage_to_hachimi,
     plan_to_lineage,
+    validate_plan,
 )
 from ohmytool.i18n import Lang, Translator, detect_lang
 from ohmytool.interactive import (
@@ -110,6 +111,7 @@ def _cmd_to_los(args: argparse.Namespace, root: Path | None, lang: Lang, tr: Tra
     style = Style()
     profile = inspect_device_tree(device_dir)
     plan = plan_to_lineage(profile, common_config=args.profile)
+    validate_plan(plan)
     if plan.actions:
         print_patch_summary(plan, style, tr)
     diff = format_plan_diff(plan)
@@ -129,7 +131,7 @@ def _cmd_to_los(args: argparse.Namespace, root: Path | None, lang: Lang, tr: Tra
 
 def _cmd_migrate(args: argparse.Namespace, root: Path | None, lang: Lang, tr: Translator) -> int:
     device_dir = _resolve_device_dir(args.device, root)
-    if not args.yes:
+    if not args.yes and not args.dry_run:
         return run_interactive_migration(
             device_dir, aosp_root=root, dry_run=args.dry_run, lang=lang
         )
@@ -144,22 +146,9 @@ def _cmd_migrate(args: argparse.Namespace, root: Path | None, lang: Lang, tr: Tr
     )
     target_profile = args.profile or profile.common_config
 
-    if profile.flavor != "lineage":
-        if profile.flavor == "hachimi":
-            print(style.green(tr.t("already_hachimi")))
-            return 0
-        los_plan = plan_to_lineage(profile, common_config=target_profile)
-        diff1 = format_plan_diff(los_plan)
-        if los_plan.actions:
-            print(style.bold(tr.t("stage1_header")))
-            print_patch_summary(los_plan, style, tr)
-        if diff1:
-            print()
-            print(colorize_diff(diff1, style))
-        if args.dry_run:
-            return 0
-        apply_plan(los_plan)
-        profile = inspect_device_tree(device_dir)
+    if profile.flavor == "hachimi":
+        print(style.green(tr.t("already_hachimi")))
+        return 0
 
     options = MigrationOptions(
         common_config=target_profile,
@@ -169,13 +158,14 @@ def _cmd_migrate(args: argparse.Namespace, root: Path | None, lang: Lang, tr: Tr
         remove_lineage_deps=args.remove_lineage_deps,
     )
     hachimi_plan = plan_lineage_to_hachimi(profile, options, aosp_root=root)
-    diff2 = format_plan_diff(hachimi_plan)
+    validate_plan(hachimi_plan)
+    diff = format_plan_diff(hachimi_plan)
     if hachimi_plan.actions:
-        print(style.bold(tr.t("stage2_header")))
+        print(style.bold(tr.t("step_los_to_hachimi")))
         print_patch_summary(hachimi_plan, style, tr)
-    if diff2:
+    if diff:
         print()
-        print(colorize_diff(diff2, style))
+        print(colorize_diff(diff, style))
     for d in hachimi_plan.diagnostics:
         print(f"  [{d.severity.upper()}] {d.message}")
     if args.dry_run:
@@ -275,6 +265,14 @@ def main(argv: list[str] | None = None) -> int:
     tr = Translator(lang)
     root = args.root.resolve() if args.root else find_aosp_root()
 
+    try:
+        return _dispatch(args, root, lang, tr)
+    except (OSError, ValueError) as exc:
+        print(tr.t("error_prefix", msg=str(exc)), file=sys.stderr)
+        return 1
+
+
+def _dispatch(args: argparse.Namespace, root: Path | None, lang: Lang, tr: Translator) -> int:
     if args.command is None:
         return run_interactive_migration(aosp_root=root, lang=lang)
     if args.command == "list":
